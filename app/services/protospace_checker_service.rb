@@ -371,10 +371,13 @@ class ProtospaceCheckerService
     system("pkill -f 'chrome.*--headless' > /dev/null 2>&1")
     sleep 1
 
-    # セッションごとに独立したuser-data-dirを使用（Cookieが引き継がれないように）
-    timestamp = Time.now.to_i
-    random_id = rand(10000)
-    user_data_dir = "/tmp/user-data-#{timestamp}-#{random_id}"
+    require 'tmpdir'
+    require 'securerandom'
+
+    # OS非依存で安全な一時ディレクトリを生成
+    user_data_dir = File.join(Dir.tmpdir, "proto-checker-user-data-#{SecureRandom.hex(8)}")
+    data_path = File.join(Dir.tmpdir, "proto-checker-data-path-#{SecureRandom.hex(8)}")
+    disk_cache_dir = File.join(Dir.tmpdir, "proto-checker-disk-cache-#{SecureRandom.hex(8)}")
 
     # ランダムなリモートデバッギングポートを使用（競合を避ける）
     debug_port = 9222 + rand(1000)
@@ -391,14 +394,14 @@ class ProtospaceCheckerService
     options.add_argument("--remote-debugging-port=#{debug_port}")
     options.add_argument('--window-size=1280,720')
     options.add_argument("--user-data-dir=#{user_data_dir}")
-    options.add_argument("--data-path=/tmp/data-path-#{timestamp}")
-    options.add_argument("--disk-cache-dir=/tmp/cache-dir-#{timestamp}")
+    options.add_argument("--data-path=#{data_path}")
+    options.add_argument("--disk-cache-dir=#{disk_cache_dir}")
     options.add_argument('--remote-debugging-address=0.0.0.0')
-    options.add_argument('--single-process')
+    # options.add_argument('--single-process')
     options.add_argument('--disable-renderer-backgrounding')
-    options.binary = '/tmp/chrome-linux64/chrome'
+    # options.binary = '/tmp/chrome-linux64/chrome'
 
-    Selenium::WebDriver::Chrome::Service.driver_path = '/tmp/chromedriver-linux64/chromedriver'
+    # Selenium::WebDriver::Chrome::Service.driver_path = '/tmp/chromedriver-linux64/chromedriver'
 
     begin
       @driver = Selenium::WebDriver.for :chrome, options: options
