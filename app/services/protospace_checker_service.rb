@@ -13,6 +13,7 @@ class ProtospaceCheckerService
     @session_id = session_id
     @sessions_store = sessions_store
     @screenshot_timestamp = Time.now.strftime('%Y%m%d_%H%M%S')
+    @wait = Selenium::WebDriver::Wait.new(timeout: 10)
     setup_driver
   end
 
@@ -173,9 +174,11 @@ class ProtospaceCheckerService
       test_data[field] = invalid_value
 
       driver.get("#{base_url}/users/sign_up")
+      @wait.until { driver.execute_script("return document.readyState") == "complete" }
+
       fill_signup_form(test_data)
       driver.find_element(:name, 'commit').click
-      sleep 2
+      @wait.until { driver.execute_script("return document.readyState") == "complete" }
 
       current_url = driver.current_url
       is_signup_page = current_url.include?('/users/sign_up') || current_url.include?('/users')
@@ -205,10 +208,10 @@ class ProtospaceCheckerService
       test_data[:email] = unique_email
 
       driver.get("#{base_url}/users/sign_up")
-      sleep 1
+      @wait.until { driver.execute_script("return document.readyState") == "complete" }
       fill_signup_form(test_data)
       driver.find_element(:name, 'commit').click
-      sleep 2
+      @wait.until { driver.current_url != "#{base_url}/users/sign_up" }
 
       # 登録したユーザー情報を保存
       @registered_users << {
@@ -228,22 +231,17 @@ class ProtospaceCheckerService
       # ログアウト
       add_log("ログアウト中...", :progress)
       driver.get(base_url)
-      sleep 1
-      begin
-        logout_link = driver.find_element(:link_text, 'ログアウト')
-        logout_link.click
-        sleep 2
-      rescue
-        # ログアウトリンクがない場合はスキップ
-      end
+      @wait.until { driver.find_element(:link_text, 'ログアウト').displayed? }
+      driver.find_element(:link_text, 'ログアウト').click
+      @wait.until { driver.find_element(:link_text, 'ログイン').displayed? }
 
       # 同じメールアドレスで再登録を試行
       add_log("ログアウト状態: 同じメールアドレスで再登録を試行中...", :progress)
       driver.get("#{base_url}/users/sign_up")
-      sleep 1
+      @wait.until { driver.execute_script("return document.readyState") == "complete" }
       fill_signup_form(test_data)
       driver.find_element(:name, 'commit').click
-      sleep 2
+      @wait.until { driver.execute_script("return document.readyState") == "complete" }
 
       current_url = driver.current_url
       is_signup_page = current_url.include?('/users/sign_up') || current_url.include?('/users')
@@ -271,9 +269,10 @@ class ProtospaceCheckerService
       test_data[:email] = "invalidemail.com"
 
       driver.get("#{base_url}/users/sign_up")
+      @wait.until { driver.execute_script("return document.readyState") == "complete" }
       fill_signup_form(test_data)
       driver.find_element(:name, 'commit').click
-      sleep 2
+      @wait.until { driver.execute_script("return document.readyState") == "complete" }
 
       current_url = driver.current_url
       is_signup_page = current_url.include?('/users/sign_up') || current_url.include?('/users')
@@ -302,9 +301,10 @@ class ProtospaceCheckerService
       test_data[:password_confirmation] = "12345"
 
       driver.get("#{base_url}/users/sign_up")
+      @wait.until { driver.execute_script("return document.readyState") == "complete" }
       fill_signup_form(test_data)
       driver.find_element(:name, 'commit').click
-      sleep 2
+      @wait.until { driver.execute_script("return document.readyState") == "complete" }
 
       current_url = driver.current_url
       is_signup_page = current_url.include?('/users/sign_up') || current_url.include?('/users')
@@ -332,9 +332,10 @@ class ProtospaceCheckerService
       test_data[:password_confirmation] = ""
 
       driver.get("#{base_url}/users/sign_up")
+      @wait.until { driver.execute_script("return document.readyState") == "complete" }
       fill_signup_form(test_data)
       driver.find_element(:name, 'commit').click
-      sleep 2
+      @wait.until { driver.execute_script("return document.readyState") == "complete" }
 
       current_url = driver.current_url
       is_signup_page = current_url.include?('/users/sign_up') || current_url.include?('/users')
@@ -369,7 +370,6 @@ class ProtospaceCheckerService
 
     # 古いChromeプロセスをクリーンアップ（前回のテストが不完全に終了した場合に備えて）
     system("pkill -f 'chrome.*--headless' > /dev/null 2>&1")
-    sleep 1
 
     require 'tmpdir'
     require 'securerandom'
@@ -403,18 +403,32 @@ class ProtospaceCheckerService
 
     # Selenium::WebDriver::Chrome::Service.driver_path = '/tmp/chromedriver-linux64/chromedriver'
 
+    max_retries = 3
+    retries = 0
+
     begin
       @driver = Selenium::WebDriver.for :chrome, options: options
       @driver.manage.window.resize_to(1280, 720)
       @driver.manage.timeouts.implicit_wait = 10
+
+      # ドライバー初期化後に@waitオブジェクトを再作成
+      @wait = Selenium::WebDriver::Wait.new(timeout: 10)
     rescue => e
       Rails.logger.error "ドライバー起動エラー: #{e.message}"
-      # 古いChromeプロセスをクリーンアップして再試行
-      system("pkill -f chrome")
-      sleep 2
-      @driver = Selenium::WebDriver.for :chrome, options: options
-      @driver.manage.window.resize_to(1280, 720)
-      @driver.manage.timeouts.implicit_wait = 10
+
+      if retries < max_retries
+        retries += 1
+        # 古いChromeプロセスをクリーンアップして再試行
+        system("pkill -f chrome")
+        # プロセス終了を待機（sleepの代わりにポーリング）
+        3.times do
+          break unless system("pgrep -f chrome > /dev/null 2>&1")
+          sleep 0.5
+        end
+        retry
+      else
+        raise e
+      end
     end
   end
 
@@ -429,7 +443,7 @@ class ProtospaceCheckerService
       # 新規登録ページに移動
       add_log("ログアウト状態: 新規登録ページへ移動中...", :progress)
       driver.get("#{base_url}/users/sign_up")
-      sleep 2
+      wait_for_page_load
 
       # フォームに入力
       add_log("ログアウト状態: 必須項目を入力中...", :progress)
@@ -443,8 +457,9 @@ class ProtospaceCheckerService
 
       # 登録ボタンをクリック
       add_log("ログアウト状態: ユーザー登録を実行中...", :progress)
+      old_url = driver.current_url
       driver.find_element(:name, 'commit').click
-      sleep 3
+      wait_for_url_change(old_url)
 
       # トップページに遷移したか確認
       add_log("ログイン状態: 登録結果を確認中...", :progress)
@@ -496,11 +511,16 @@ class ProtospaceCheckerService
       # ログインページに移動
       add_log("ログアウト状態: ログインページへ移動中...", :progress)
       driver.get("#{base_url}/users/sign_in")
+      @wait.until { driver.execute_script("return document.readyState") == "complete" }
+
+      # フォーム要素がレンダリングされるまで待機
+      wait = Selenium::WebDriver::Wait.new(timeout: 10)
+      wait.until { driver.find_element(:name, 'commit') rescue false }
 
       # フォームに何も入力せずにログインボタンをクリック
       add_log("ログアウト状態: 空欄のままログインを試行中...", :progress)
       driver.find_element(:name, 'commit').click
-      sleep 2
+      @wait.until { driver.execute_script("return document.readyState") == "complete" }
 
       # ログインページに留まっているか確認（トップページに遷移していないことを確認）
       add_log("ログアウト状態: ログイン結果を確認中...", :progress)
@@ -549,7 +569,11 @@ class ProtospaceCheckerService
       # ログインページに移動
       add_log("ログインページへ移動中...", :progress)
       driver.get("#{base_url}/users/sign_in")
-      sleep 2
+      @wait.until { driver.execute_script("return document.readyState") == "complete" }
+
+      # フォーム要素がレンダリングされるまで待機
+      wait = Selenium::WebDriver::Wait.new(timeout: 10)
+      wait.until { driver.find_element(:id, 'user_email') rescue false }
 
       # ログイン情報を入力
       add_log("ログイン情報を入力中...", :progress)
@@ -559,7 +583,7 @@ class ProtospaceCheckerService
       # ログインボタンをクリック
       add_log("ログイン実行中...", :progress)
       driver.find_element(:name, 'commit').click
-      sleep 3
+      @wait.until { driver.current_url != "#{base_url}/users/sign_in" }
 
       # トップページに遷移したか確認
       add_log("ログイン結果を確認中...", :progress)
@@ -596,25 +620,20 @@ class ProtospaceCheckerService
       # 1-013でログイン済みなので、トップページでログアウトリンクを探してクリック
       add_log("ログイン状態: ログアウトリンクを探しています...", :progress)
       driver.get(base_url)
+      @wait.until { driver.execute_script("return document.readyState") == "complete" }
 
       begin
         logout_link = driver.find_element(:link_text, 'ログアウト')
         add_log("ログイン状態: ログアウト実行中...", :progress)
         logout_link.click
-        sleep 2
+        @wait.until { !driver.find_elements(:link_text, 'ログアウト').any? } # ログアウトリンクが消えるのを待つ
 
         # ログアウトできたか確認（ログアウト後はログインページやトップページに遷移）
         add_log("ログアウト状態: ログアウト結果を確認中...", :progress)
         current_url = driver.current_url
 
         # ログアウトリンクがなくなっていることを確認
-        logout_exists = false
-        begin
-          driver.find_element(:link_text, 'ログアウト')
-          logout_exists = true
-        rescue
-          logout_exists = false
-        end
+        logout_exists = driver.find_elements(:link_text, 'ログアウト').any?
 
         if !logout_exists
           add_log("✓ 1-014: トップページから、ログアウトができること", :success)
@@ -661,7 +680,11 @@ class ProtospaceCheckerService
       # ログインページに移動
       add_log("ログアウト状態: ログインページへ移動中...", :progress)
       driver.get("#{base_url}/users/sign_in")
-      sleep 2
+      @wait.until { driver.execute_script("return document.readyState") == "complete" }
+
+      # フォーム要素がレンダリングされるまで待機
+      wait = Selenium::WebDriver::Wait.new(timeout: 10)
+      wait.until { driver.find_element(:id, 'user_email') rescue false }
 
       # ログイン情報を入力
       add_log("ログアウト状態: ログイン情報を入力中...", :progress)
@@ -671,25 +694,24 @@ class ProtospaceCheckerService
       # ログインボタンをクリック
       add_log("ログアウト状態: ログイン実行中...", :progress)
       driver.find_element(:name, 'commit').click
-      sleep 3
+      @wait.until { driver.find_element(:link_text, 'ログアウト').displayed? } # ログアウトリンクが表示されるのを待つ
 
       # トップページでヘッダーリンクを確認
       add_log("ログイン状態: ヘッダーリンクを確認中...", :progress)
       driver.get(base_url)
+      @wait.until { driver.execute_script("return document.readyState") == "complete" }
 
       logout_exists = false
       new_proto_exists = false
 
       begin
-        driver.find_element(:link_text, 'ログアウト')
-        logout_exists = true
+        logout_exists = @wait.until { driver.find_element(:link_text, 'ログアウト').displayed? }
       rescue
         logout_exists = false
       end
 
       begin
-        driver.find_element(:link_text, 'New Proto')
-        new_proto_exists = true
+        new_proto_exists = @wait.until { driver.find_element(:link_text, 'New Proto').displayed? }
       rescue
         new_proto_exists = false
       end
@@ -737,6 +759,7 @@ class ProtospaceCheckerService
       # トップページでユーザー名表示を確認（既にログイン済み）
       add_log("ログイン状態: ユーザー名表示を確認中...", :progress)
       driver.get(base_url)
+      @wait.until { driver.execute_script("return document.readyState") == "complete" }
 
       page_text = driver.find_element(:tag_name, 'body').text
       greeting_exists = page_text.include?("こんにちは") && page_text.include?(test_name)
@@ -771,10 +794,11 @@ class ProtospaceCheckerService
       # ログアウト処理（1-016でログイン済み）
       add_log("ログイン状態: ログアウト処理中...", :progress)
       driver.get(base_url)
+      @wait.until { driver.execute_script("return document.readyState") == "complete" }
       begin
         logout_link = driver.find_element(:link_text, 'ログアウト')
         logout_link.click
-        sleep 2
+        @wait.until { driver.find_element(:link_text, 'ログイン').displayed? } # ログインリンクが表示されるのを待つ
       rescue
         # ログアウトリンクがない場合はスキップ
       end
@@ -782,20 +806,19 @@ class ProtospaceCheckerService
       # トップページでヘッダーリンクを確認
       add_log("ログアウト状態: ヘッダーリンクを確認中...", :progress)
       driver.get(base_url)
+      @wait.until { driver.execute_script("return document.readyState") == "complete" }
 
       signup_exists = false
       login_exists = false
 
       begin
-        driver.find_element(:link_text, '新規登録')
-        signup_exists = true
+        signup_exists = @wait.until { driver.find_element(:link_text, '新規登録').displayed? }
       rescue
         signup_exists = false
       end
 
       begin
-        driver.find_element(:link_text, 'ログイン')
-        login_exists = true
+        login_exists = @wait.until { driver.find_element(:link_text, 'ログイン').displayed? }
       rescue
         login_exists = false
       end
@@ -836,7 +859,7 @@ class ProtospaceCheckerService
       # 新規登録ページに移動
       add_log("ログアウト状態: 新規登録ページへ移動中...", :progress)
       driver.get("#{base_url}/users/sign_up")
-      sleep 2
+      @wait.until { driver.execute_script("return document.readyState") == "complete" }
 
       # フォームに入力（確認用パスワードだけ異なる値）
       add_log("ログアウト状態: 全項目を入力中...", :progress)
@@ -851,7 +874,7 @@ class ProtospaceCheckerService
       # 登録ボタンをクリック
       add_log("ログアウト状態: 登録を試行中...", :progress)
       driver.find_element(:name, 'commit').click
-      sleep 2
+      @wait.until { driver.execute_script("return document.readyState") == "complete" }
 
       # 登録ページに留まっているか確認
       add_log("ログアウト状態: 登録結果を確認中...", :progress)
@@ -913,7 +936,11 @@ class ProtospaceCheckerService
       # ログインページに移動
       add_log("ログアウト状態: ログインページへ移動中...", :progress)
       driver.get("#{base_url}/users/sign_in")
-      sleep 2
+      wait_for_page_load(timeout: 15)
+
+      # フォーム要素がレンダリングされるまで待機
+      wait = Selenium::WebDriver::Wait.new(timeout: 10)
+      wait.until { driver.find_element(:id, 'user_email') rescue false }
 
       # ログイン情報を入力
       add_log("ログアウト状態: ログイン情報を入力中...", :progress)
@@ -922,17 +949,21 @@ class ProtospaceCheckerService
 
       # ログインボタンをクリック
       add_log("ログアウト状態: ログイン実行中...", :progress)
+      old_url = driver.current_url
       driver.find_element(:name, 'commit').click
-      sleep 3
+      wait_for_url_change(old_url)
 
       # トップページに移動して「New Proto」リンクをクリック
       add_log("ログイン状態: 「New Proto」リンクをクリック中...", :progress)
       driver.get(base_url)
+      wait_for_page_load
 
       begin
+        wait_for_element_clickable(:link_text, 'New Proto')
         new_proto_link = driver.find_element(:link_text, 'New Proto')
+        old_url = driver.current_url
         new_proto_link.click
-        sleep 2
+        wait_for_url_change(old_url)
 
         # 新規投稿ページに遷移できたことを確認
         current_url_2 = driver.current_url
@@ -999,11 +1030,15 @@ class ProtospaceCheckerService
       test_data = base_data.dup
       test_data[field] = invalid_value
 
-      driver.get("#{base_url}/prototypes/new")
+      # 統一パターン：ページ遷移と待機
+      navigate_and_wait("#{base_url}/prototypes/new")
 
+      # 統一パターン：フォーム入力
       fill_prototype_form(test_data)
-      driver.find_element(:name, 'commit').click
-      sleep 2
+
+      # 統一パターン：ボタンクリックと遷移待機
+      submit_button = driver.find_element(:name, 'commit')
+      click_and_wait_transition(submit_button)
 
       current_url = driver.current_url
       is_new_page = current_url.include?('/prototypes/new') || current_url.include?('/prototypes') && !current_url.match?(/\/prototypes\/\d+$/)
@@ -1030,11 +1065,15 @@ class ProtospaceCheckerService
       test_data = base_data.dup
       test_data[:image] = nil
 
-      driver.get("#{base_url}/prototypes/new")
+      # 統一パターン：ページ遷移と待機
+      navigate_and_wait("#{base_url}/prototypes/new")
 
+      # 統一パターン：フォーム入力
       fill_prototype_form(test_data)
-      driver.find_element(:name, 'commit').click
-      sleep 2
+
+      # 統一パターン：ボタンクリックと遷移待機
+      submit_button = driver.find_element(:name, 'commit')
+      click_and_wait_transition(submit_button)
 
       current_url = driver.current_url
       is_new_page = current_url.include?('/prototypes/new') || current_url.include?('/prototypes') && !current_url.match?(/\/prototypes\/\d+$/)
@@ -1062,7 +1101,7 @@ class ProtospaceCheckerService
 
       # すべて空のまま投稿
       driver.find_element(:name, 'commit').click
-      sleep 2
+      wait_for_page_load
 
       current_url = driver.current_url
       is_new_page = current_url.include?('/prototypes/new') || current_url.include?('/prototypes') && !current_url.match?(/\/prototypes\/\d+$/)
@@ -1102,7 +1141,7 @@ class ProtospaceCheckerService
 
       # 投稿ページに移動
       add_log("ログイン状態: 投稿ページへ移動中...", :progress)
-      driver.get("#{base_url}/prototypes/new")
+      navigate_and_wait("#{base_url}/prototypes/new")
 
       # フォームに入力
       add_log("ログイン状態: 必要な情報を入力中...", :progress)
@@ -1115,8 +1154,8 @@ class ProtospaceCheckerService
 
       # 投稿ボタンをクリック
       add_log("ログイン状態: 投稿実行中...", :progress)
-      driver.find_element(:name, 'commit').click
-      sleep 3
+      submit_button = driver.find_element(:name, 'commit')
+      click_and_wait_transition(submit_button)
 
       # 2-008: トップページに遷移したか確認
       add_log("ログイン状態: 投稿結果を確認中...", :progress)
@@ -1176,12 +1215,13 @@ class ProtospaceCheckerService
       begin
         logout_link = driver.find_element(:link_text, 'ログアウト')
         logout_link.click
-        sleep 2
+        wait_for_page_load
       rescue
         # 既にログアウト状態
       end
 
       driver.get(base_url)
+      wait_for_page_load(timeout: 15)
 
       # 投稿したプロトタイプが表示されているか確認
       page_text = driver.find_element(:tag_name, 'body').text
@@ -1191,6 +1231,7 @@ class ProtospaceCheckerService
       add_log("ログイン状態: 一覧表示を確認中...", :progress)
       login_with_registered_user
       driver.get(base_url)
+      wait_for_page_load(timeout: 15)
 
       page_text = driver.find_element(:tag_name, 'body').text
       login_can_view = page_text.include?(@posted_prototype[:title])
@@ -1224,6 +1265,7 @@ class ProtospaceCheckerService
       add_log("ログイン状態: 4つの情報の表示を確認中...", :progress)
 
       driver.get(base_url)
+      wait_for_page_load(timeout: 15)
 
       page_source = driver.page_source
       page_text = driver.find_element(:tag_name, 'body').text
@@ -1309,7 +1351,7 @@ class ProtospaceCheckerService
       begin
         prototype_link = driver.find_element(:link_text, @posted_prototype[:title])
         prototype_link.click
-        sleep 2
+        wait_for_page_load
 
         current_url = driver.current_url
         logout_can_navigate = current_url.match?(/\/prototypes\/\d+/)
@@ -1327,7 +1369,7 @@ class ProtospaceCheckerService
       begin
         prototype_link = driver.find_element(:link_text, @posted_prototype[:title])
         prototype_link.click
-        sleep 2
+        wait_for_page_load
 
         current_url = driver.current_url
         login_can_navigate = current_url.match?(/\/prototypes\/\d+/)
@@ -1365,12 +1407,14 @@ class ProtospaceCheckerService
       # URLが詳細ページでない場合は、一覧から遷移する
       unless detail_url.match?(/\/prototypes\/\d+/)
         add_log("ログイン状態: 詳細ページへ遷移中...", :progress)
-        driver.get(base_url)
+        navigate_and_wait(base_url)
 
         begin
+          # プロトタイプリンクが表示されるまで待機
+          wait = Selenium::WebDriver::Wait.new(timeout: 15)
+          wait.until { driver.find_element(:link_text, @posted_prototype[:title]).displayed? rescue false }
           prototype_link = driver.find_element(:link_text, @posted_prototype[:title])
-          prototype_link.click
-          sleep 2
+          click_and_wait_transition(prototype_link)
           detail_url = driver.current_url
         rescue => e
           raise "詳細ページへの遷移に失敗しました: #{e.message}"
@@ -1386,20 +1430,29 @@ class ProtospaceCheckerService
 
       # パート1: ログアウト状態での確認
       # ログアウト
-      driver.get(base_url)
+      navigate_and_wait(base_url)
+
       begin
+        wait = Selenium::WebDriver::Wait.new(timeout: 10)
+        wait.until { driver.find_element(:link_text, 'ログアウト').displayed? rescue false }
         logout_link = driver.find_element(:link_text, 'ログアウト')
-        logout_link.click
-        sleep 2
+        click_and_wait_transition(logout_link)
       rescue
         # 既にログアウト状態
       end
 
       # 詳細ページに遷移
-      driver.get(detail_url)
+      navigate_and_wait(detail_url)
 
-      # ページが完全に読み込まれるまで待機
-      sleep 1
+      # プロトタイプの内容が完全に表示されるまで待機
+      wait = Selenium::WebDriver::Wait.new(timeout: 15)
+      wait.until {
+        body = driver.find_element(:tag_name, 'body')
+        text = body.text
+        # タイトルとコンテンツが含まれていることを確認
+        text.include?(@posted_prototype[:title]) && text.length > 100
+      }
+
       page_text = driver.find_element(:tag_name, 'body').text
       page_source = driver.page_source
 
@@ -1425,7 +1478,16 @@ class ProtospaceCheckerService
       add_log("ログイン状態（投稿者）: 編集・削除リンクを確認中...", :progress)
 
       login_with_registered_user
-      driver.get(detail_url)
+      navigate_and_wait(detail_url)
+
+      # プロトタイプの内容が完全に表示されるまで待機
+      wait = Selenium::WebDriver::Wait.new(timeout: 15)
+      wait.until {
+        body = driver.find_element(:tag_name, 'body')
+        text = body.text
+        # タイトルとコンテンツが含まれていることを確認
+        text.include?(@posted_prototype[:title]) && text.length > 100
+      }
 
       page_text = driver.find_element(:tag_name, 'body').text
       page_source = driver.page_source
@@ -1453,10 +1515,12 @@ class ProtospaceCheckerService
 
       # ログアウト
       driver.get(base_url)
+      wait_for_page_load(timeout: 15)
+
       begin
         logout_link = driver.find_element(:link_text, 'ログアウト')
         logout_link.click
-        sleep 2
+        wait_for_page_load(timeout: 15)
       rescue
         # 既にログアウト状態
       end
@@ -1470,21 +1534,24 @@ class ProtospaceCheckerService
 
       # 2人目のユーザーでログイン
       driver.get("#{base_url}/users/sign_in")
+      wait_for_page_load(timeout: 15)
 
-      # 要素が読み込まれるまで待機
-      begin
-        driver.find_element(:id, 'user_email')
-      rescue
-        sleep 1
-        driver.find_element(:id, 'user_email')
-      end
+      # フォーム要素がレンダリングされるまで待機
+      wait = Selenium::WebDriver::Wait.new(timeout: 10)
+      wait.until { driver.find_element(:id, 'user_email') rescue false }
 
       set_element_value_with_retry('user_email', other_user[:email])
       set_element_value_with_retry('user_password', other_user[:password])
       driver.find_element(:name, 'commit').click
-      sleep 2
+      wait_for_page_load(timeout: 15)
 
       driver.get(detail_url)
+
+      # ページが完全に読み込まれるまで待機
+      wait_for_page_load(timeout: 15)
+
+      # プロトタイプの内容が表示されるまで少し待機
+      sleep 1
 
       page_text = driver.find_element(:tag_name, 'body').text
       page_source = driver.page_source
@@ -1550,6 +1617,7 @@ class ProtospaceCheckerService
 
       # 詳細ページに再度アクセスして画像を確認
       driver.get(detail_url)
+      wait_for_page_load(timeout: 15)
 
       valid_images = 0
       begin
@@ -1600,24 +1668,36 @@ class ProtospaceCheckerService
       begin
         logout_link = driver.find_element(:link_text, 'ログアウト')
         logout_link.click
-        sleep 2
+        wait_for_page_load
       rescue
         # 既にログアウト状態
       end
 
       # 投稿者（1人目のユーザー）でログイン
       test_user = @registered_users.first
-      driver.get("#{base_url}/users/sign_in")
-      sleep 2
+      navigate_and_wait("#{base_url}/users/sign_in")
 
-      set_element_value_with_retry('user_email', test_user[:email])
-      set_element_value_with_retry('user_password', test_user[:password])
-      driver.find_element(:name, 'commit').click
-      sleep 3
+      # 統一パターン：フォーム準備完了を待機
+      wait_for_form_ready('user_email', 'user_password')
 
-      # ログイン確認（トップページにいるはず）
-      current_url = driver.current_url
-      unless current_url == base_url || current_url == "#{base_url}/"
+      # 統一パターン：フォーム入力と確認
+      fill_and_verify('user_email', test_user[:email])
+      fill_and_verify('user_password', test_user[:password])
+
+      # 統一パターン：ボタンクリックと遷移待機
+      submit_button = driver.find_element(:name, 'commit')
+      click_and_wait_transition(submit_button)
+
+      # ログイン成功確認（ページの内容で判定）
+      wait = Selenium::WebDriver::Wait.new(timeout: 10)
+      login_success = false
+      begin
+        # 「ログアウト」リンクが存在すればログイン成功
+        wait.until { driver.find_element(:link_text, 'ログアウト').displayed? rescue false }
+        login_success = true
+      rescue
+        # ログインページのままか確認
+        current_url = driver.current_url
         raise "ログインに失敗しました。現在のURL: #{current_url}"
       end
 
@@ -1626,7 +1706,13 @@ class ProtospaceCheckerService
       # 編集ページに移動
       edit_url = detail_url.gsub(/\/prototypes\/(\d+)$/, '/prototypes/\1/edit')
       driver.get(edit_url)
-      sleep 2
+      wait_for_page_load(timeout: 15)
+
+      # フォーム要素がレンダリングされるまで待機
+      wait = Selenium::WebDriver::Wait.new(timeout: 10)
+      wait.until {
+        driver.find_element(:id, 'prototype_title') rescue false
+      }
 
       # 編集ページのURLを保存（9-001などで使用）
       @posted_prototype[:edit_url] = driver.current_url
@@ -1636,13 +1722,38 @@ class ProtospaceCheckerService
       new_catch_copy = "編集後のキャッチコピー"
       new_concept = "編集後のコンセプト"
 
-      driver.execute_script("document.getElementById('prototype_title').value = '#{new_title}';")
-      driver.execute_script("document.getElementById('prototype_catch_copy').value = '#{new_catch_copy}';")
-      driver.execute_script("document.getElementById('prototype_concept').value = '#{new_concept}';")
+      # Seleniumの標準的な方法でフォームに値を設定
+      begin
+        title_field = driver.find_element(:id, 'prototype_title')
+        title_field.clear
+        title_field.send_keys(new_title)
+      rescue => e
+        add_log("! 警告: タイトルフィールドが見つかりません: #{e.message}", :error)
+      end
+
+      begin
+        catch_copy_field = driver.find_element(:id, 'prototype_catch_copy')
+        catch_copy_field.clear
+        catch_copy_field.send_keys(new_catch_copy)
+      rescue => e
+        add_log("! 警告: キャッチコピーフィールドが見つかりません: #{e.message}", :error)
+      end
+
+      begin
+        concept_field = driver.find_element(:id, 'prototype_concept')
+        concept_field.clear
+        concept_field.send_keys(new_concept)
+      rescue => e
+        add_log("! 警告: コンセプトフィールドが見つかりません: #{e.message}", :error)
+      end
 
       # 更新ボタンをクリック
+      old_url = driver.current_url
       driver.find_element(:name, 'commit').click
-      sleep 3
+
+      # リダイレクトを待機（編集ページから詳細ページへ）
+      wait_for_url_change(old_url, timeout: 15)
+      wait_for_page_load(timeout: 10)
 
       # 詳細ページに遷移したか確認
       current_url = driver.current_url
@@ -1683,10 +1794,19 @@ class ProtospaceCheckerService
 
       # 編集ページに戻る
       driver.get(current_url.gsub(/\/prototypes\/(\d+)$/, '/prototypes/\1/edit'))
+      wait_for_page_load(timeout: 15)
+
+      # フォーム要素がレンダリングされるまで待機
+      wait = Selenium::WebDriver::Wait.new(timeout: 10)
+      wait.until { driver.find_element(:name, 'commit') rescue false }
 
       # 何も変更せずに更新ボタンをクリック
+      old_url = driver.current_url
       driver.find_element(:name, 'commit').click
-      sleep 3
+
+      # リダイレクトを待機（編集ページから詳細ページへ）
+      wait_for_url_change(old_url, timeout: 15)
+      wait_for_page_load(timeout: 10)
 
       # 詳細ページに遷移したか確認
       current_url = driver.current_url
@@ -1714,12 +1834,16 @@ class ProtospaceCheckerService
       add_log("ログイン状態: 編集ページへの遷移を確認中...", :progress)
 
       driver.get(detail_url)
+      wait_for_page_load(timeout: 15)
 
       # 編集ボタンをクリック
       begin
+        # 編集ボタンが表示されるまで待機
+        wait.until { driver.find_element(:link_text, '編集する').displayed? rescue false }
+
         edit_link = driver.find_element(:link_text, '編集する')
         edit_link.click
-        sleep 2
+        wait_for_page_load(timeout: 15)
 
         current_url = driver.current_url
         is_edit_page = current_url.match?(/\/prototypes\/\d+\/edit/)
@@ -1741,10 +1865,26 @@ class ProtospaceCheckerService
       add_log("　 チェック番号3: プロトタイプ情報について、すでに登録されている情報は、編集画面を開いた時点で表示されること", :check_start)
       add_log("ログイン状態: 既存情報の表示を確認中...", :progress)
 
+      # フォーム要素がレンダリングされるまで待機
+      wait = Selenium::WebDriver::Wait.new(timeout: 10)
+      wait.until { driver.find_element(:id, 'prototype_title') rescue false }
+
       # フォームの値を取得
-      title_value = driver.execute_script("return document.getElementById('prototype_title').value;")
-      catch_copy_value = driver.execute_script("return document.getElementById('prototype_catch_copy').value;")
-      concept_value = driver.execute_script("return document.getElementById('prototype_concept').value;")
+      title_value = driver.execute_script(<<-JS
+        var el = document.getElementById('prototype_title');
+        return el ? el.value : null;
+      JS
+      )
+      catch_copy_value = driver.execute_script(<<-JS
+        var el = document.getElementById('prototype_catch_copy');
+        return el ? el.value : null;
+      JS
+      )
+      concept_value = driver.execute_script(<<-JS
+        var el = document.getElementById('prototype_concept');
+        return el ? el.value : null;
+      JS
+      )
 
       has_title = title_value == @posted_prototype[:title]
       has_catch_copy = catch_copy_value == @posted_prototype[:catch_copy]
@@ -1766,16 +1906,26 @@ class ProtospaceCheckerService
       add_log("　 5-004: 空の入力欄がある場合は、編集できずにそのページに留まること", :check_start)
       add_log("ログイン状態: titleを空にして更新を試行中...", :progress)
 
-      # titleを空にする
-      driver.execute_script("document.getElementById('prototype_title').value = '';")
+      # フォーム要素がレンダリングされていることを確認
+      wait = Selenium::WebDriver::Wait.new(timeout: 10)
+      wait.until { driver.find_element(:id, 'prototype_title') rescue false }
+
+      # titleを空にする（Seleniumの標準的な方法を使用）
+      title_field = driver.find_element(:id, 'prototype_title')
+      title_field.clear
 
       # catch_copyとconceptに値を入力（バリデーションエラー後の確認用）
-      driver.execute_script("document.getElementById('prototype_catch_copy').value = 'バリデーションテスト用キャッチコピー';")
-      driver.execute_script("document.getElementById('prototype_concept').value = 'バリデーションテスト用コンセプト';")
+      catch_copy_field = driver.find_element(:id, 'prototype_catch_copy')
+      catch_copy_field.clear
+      catch_copy_field.send_keys('バリデーションテスト用キャッチコピー')
+
+      concept_field = driver.find_element(:id, 'prototype_concept')
+      concept_field.clear
+      concept_field.send_keys('バリデーションテスト用コンセプト')
 
       # 更新ボタンをクリック
       driver.find_element(:name, 'commit').click
-      sleep 2
+      wait_for_page_load(timeout: 15)
 
       # 編集ページに留まっているか確認
       current_url = driver.current_url
@@ -1795,20 +1945,23 @@ class ProtospaceCheckerService
 
       # 編集ページに移動（念のため）
       edit_url = detail_url.gsub(/\/prototypes\/(\d+)$/, '/prototypes/\1/edit')
-      driver.get(edit_url)
+      navigate_and_wait(edit_url)
 
-      # 新しい値で編集
+      # フォーム要素が完全に準備されるまで待機
+      wait_for_form_ready('prototype_title', 'prototype_catch_copy', 'prototype_concept')
+
+      # 新しい値で編集（統一パターン）
       new_title_for_5005 = "更新後のプロトタイプ#{Time.now.to_i}"
       new_catch_copy_for_5005 = "更新したキャッチコピー"
       new_concept_for_5005 = "編集機能で内容を更新しました"
 
-      driver.execute_script("document.getElementById('prototype_title').value = '#{new_title_for_5005}';")
-      driver.execute_script("document.getElementById('prototype_catch_copy').value = '#{new_catch_copy_for_5005}';")
-      driver.execute_script("document.getElementById('prototype_concept').value = '#{new_concept_for_5005}';")
+      fill_and_verify('prototype_title', new_title_for_5005)
+      fill_and_verify('prototype_catch_copy', new_catch_copy_for_5005)
+      fill_and_verify('prototype_concept', new_concept_for_5005)
 
       # 更新ボタンをクリック
-      driver.find_element(:name, 'commit').click
-      sleep 3
+      submit_button = driver.find_element(:name, 'commit')
+      click_and_wait_transition(submit_button)
 
       # 詳細ページに遷移したか確認
       current_url = driver.current_url
@@ -1832,20 +1985,29 @@ class ProtospaceCheckerService
       add_log("ログイン状態: 入力済み項目の保持を確認中...", :progress)
 
       # 編集ページに戻る
-      driver.get(current_url.gsub(/\/prototypes\/(\d+)$/, '/prototypes/\1/edit'))
+      edit_url = current_url.gsub(/\/prototypes\/(\d+)$/, '/prototypes/\1/edit')
+      navigate_and_wait(edit_url)
 
-      # titleを空にして、他の項目に値を入れる
-      driver.execute_script("document.getElementById('prototype_title').value = '';")
-      driver.execute_script("document.getElementById('prototype_catch_copy').value = '入力済みキャッチコピー';")
-      driver.execute_script("document.getElementById('prototype_concept').value = '入力済みコンセプト';")
+      # フォーム要素が完全に準備されるまで待機
+      wait_for_form_ready('prototype_title', 'prototype_catch_copy', 'prototype_concept')
+
+      # titleを空にして、他の項目に値を入れる（統一パターン）
+      title_field = driver.find_element(:id, 'prototype_title')
+      title_field.clear
+
+      fill_and_verify('prototype_catch_copy', '入力済みキャッチコピー')
+      fill_and_verify('prototype_concept', '入力済みコンセプト')
 
       # 更新ボタンをクリック（バリデーションエラーになるはず）
-      driver.find_element(:name, 'commit').click
-      sleep 2
+      submit_button = driver.find_element(:name, 'commit')
+      click_and_wait_transition(submit_button)
+
+      # フォーム要素が再度レンダリングされるまで待機
+      wait_for_form_ready('prototype_catch_copy', 'prototype_concept')
 
       # フォームの値を取得
-      catch_copy_after = driver.execute_script("return document.getElementById('prototype_catch_copy').value;")
-      concept_after = driver.execute_script("return document.getElementById('prototype_concept').value;")
+      catch_copy_after = driver.find_element(:id, 'prototype_catch_copy').attribute('value')
+      concept_after = driver.find_element(:id, 'prototype_concept').attribute('value')
 
       # 入力した値が残っているか確認
       catch_copy_kept = catch_copy_after == '入力済みキャッチコピー'
@@ -1880,8 +2042,7 @@ class ProtospaceCheckerService
       add_log("ログイン状態: 削除テスト用プロトタイプを投稿中...", :progress)
 
       # 削除テスト用のプロトタイプを新規投稿
-      driver.get("#{base_url}/prototypes/new")
-      sleep 2
+      navigate_and_wait("#{base_url}/prototypes/new")
 
       @delete_test_prototype = {
         title: "【削除テスト用】プロトタイプ#{Time.now.to_i}",
@@ -1891,8 +2052,8 @@ class ProtospaceCheckerService
       }
 
       fill_prototype_form(@delete_test_prototype)
-      driver.find_element(:name, 'commit').click
-      sleep 3
+      submit_button = driver.find_element(:name, 'commit')
+      click_and_wait_transition(submit_button)
 
       # 投稿後はトップページにリダイレクトされるべき
       current_url = driver.current_url
@@ -1903,13 +2064,13 @@ class ProtospaceCheckerService
       end
 
       # トップページから一覧で削除テスト用プロトタイプをクリックして詳細ページへ
-      driver.get(base_url)
-      sleep 2
+      navigate_and_wait(base_url)
 
       begin
+        wait = Selenium::WebDriver::Wait.new(timeout: 15)
+        wait.until { driver.find_element(:link_text, @delete_test_prototype[:title]).displayed? rescue false }
         prototype_link = driver.find_element(:link_text, @delete_test_prototype[:title])
-        prototype_link.click
-        sleep 2
+        click_and_wait_transition(prototype_link)
         delete_test_detail_url = driver.current_url
       rescue => e
         raise "削除テスト用プロトタイプの詳細ページへの遷移に失敗しました: #{e.message}"
@@ -1921,17 +2082,18 @@ class ProtospaceCheckerService
       add_log("ログアウト状態での削除ボタンを確認中...", :progress)
 
       # パート1: ログアウト状態での確認
-      driver.get(base_url)
+      navigate_and_wait(base_url)
       begin
+        wait = Selenium::WebDriver::Wait.new(timeout: 10)
+        wait.until { driver.find_element(:link_text, 'ログアウト').displayed? rescue false }
         logout_link = driver.find_element(:link_text, 'ログアウト')
-        logout_link.click
-        sleep 2
+        click_and_wait_transition(logout_link)
       rescue
         # 既にログアウト状態
       end
 
-      driver.get(delete_test_detail_url)
-      sleep 1
+      navigate_and_wait(delete_test_detail_url)
+
       page_text = driver.find_element(:tag_name, 'body').text
       page_source = driver.page_source
 
@@ -1946,16 +2108,22 @@ class ProtospaceCheckerService
         raise "別のユーザーが登録されていません"
       end
 
-      driver.get("#{base_url}/users/sign_in")
-      sleep 2
+      # 統一パターン：ページ遷移と待機
+      navigate_and_wait("#{base_url}/users/sign_in")
 
-      set_element_value_with_retry('user_email', other_user[:email])
-      set_element_value_with_retry('user_password', other_user[:password])
-      driver.find_element(:name, 'commit').click
-      sleep 2
+      # 統一パターン：フォーム準備完了を待機
+      wait_for_form_ready('user_email', 'user_password')
 
-      driver.get(delete_test_detail_url)
-      sleep 1
+      # 統一パターン：フォーム入力と確認
+      fill_and_verify('user_email', other_user[:email])
+      fill_and_verify('user_password', other_user[:password])
+
+      # 統一パターン：ボタンクリックと遷移待機
+      submit_button = driver.find_element(:name, 'commit')
+      click_and_wait_transition(submit_button)
+
+      navigate_and_wait(delete_test_detail_url)
+
       page_text = driver.find_element(:tag_name, 'body').text
       page_source = driver.page_source
 
@@ -1964,25 +2132,33 @@ class ProtospaceCheckerService
       # パート3: 投稿者でログイン状態での確認
       add_log("ログイン状態（投稿者）: 削除ボタンを確認中...", :progress)
 
-      driver.get(base_url)
+      navigate_and_wait(base_url)
       begin
+        wait = Selenium::WebDriver::Wait.new(timeout: 10)
+        wait.until { driver.find_element(:link_text, 'ログアウト').displayed? rescue false }
         logout_link = driver.find_element(:link_text, 'ログアウト')
-        logout_link.click
-        sleep 2
+        click_and_wait_transition(logout_link)
       rescue
       end
 
       test_user = @registered_users.first
-      driver.get("#{base_url}/users/sign_in")
-      sleep 2
 
-      set_element_value_with_retry('user_email', test_user[:email])
-      set_element_value_with_retry('user_password', test_user[:password])
-      driver.find_element(:name, 'commit').click
-      sleep 2
+      # 統一パターン：ページ遷移と待機
+      navigate_and_wait("#{base_url}/users/sign_in")
 
-      driver.get(delete_test_detail_url)
-      sleep 1
+      # 統一パターン：フォーム準備完了を待機
+      wait_for_form_ready('user_email', 'user_password')
+
+      # 統一パターン：フォーム入力と確認
+      fill_and_verify('user_email', test_user[:email])
+      fill_and_verify('user_password', test_user[:password])
+
+      # 統一パターン：ボタンクリックと遷移待機
+      submit_button = driver.find_element(:name, 'commit')
+      click_and_wait_transition(submit_button)
+
+      navigate_and_wait(delete_test_detail_url)
+
       page_text = driver.find_element(:tag_name, 'body').text
       page_source = driver.page_source
 
@@ -1992,24 +2168,36 @@ class ProtospaceCheckerService
       add_log("ログイン状態（投稿者）: 削除を実行中...", :progress)
 
       begin
-        delete_link = driver.find_element(:link_text, '削除する')
-        delete_link.click
-        sleep 1
+        # 削除ボタンが表示されるまで待機
+        wait = Selenium::WebDriver::Wait.new(timeout: 15)
+        wait.until { driver.find_element(:link_text, '削除する').displayed? && driver.find_element(:link_text, '削除する').enabled? }
 
-        # アラートを受け入れる（削除確認ダイアログ）
+        delete_link = driver.find_element(:link_text, '削除する')
+        old_url = driver.current_url
+        delete_link.click
+
+        # JavaScriptのアラートが表示されるまで待機
         begin
+          wait = Selenium::WebDriver::Wait.new(timeout: 10)
+          wait.until { driver.switch_to.alert }
           alert = driver.switch_to.alert
           alert.accept
-          sleep 5
-        rescue
+        rescue Selenium::WebDriver::Error::NoSuchAlertError, Selenium::WebDriver::Error::TimeoutError
           # アラートが無い場合はスキップ
         end
+
+        # URL変更を待機（削除後の遷移）
+        begin
+          wait = Selenium::WebDriver::Wait.new(timeout: 15)
+          wait.until { driver.current_url != old_url }
+        rescue Selenium::WebDriver::Error::TimeoutError
+          # タイムアウトした場合もページ読み込みを待つ
+        end
+
+        wait_for_page_load(timeout: 15)
       rescue => e
         raise "削除ボタンのクリックに失敗しました: #{e.message}"
       end
-
-      # リダイレクト完了を待つ
-      sleep 2
 
       # 削除後のURLを記録（6-002で使用）
       @redirect_url_after_delete = driver.current_url
@@ -2018,8 +2206,8 @@ class ProtospaceCheckerService
       add_log("ログイン状態（投稿者）: 削除されたか確認中...", :progress)
 
       # 一覧ページで削除したプロトタイプが無いことを確認
-      driver.get(base_url)
-      sleep 3
+      navigate_and_wait(base_url)
+
       page_text = driver.find_element(:tag_name, 'body').text
 
       deleted_prototype_not_found = !page_text.include?(@delete_test_prototype[:title])
@@ -2076,18 +2264,19 @@ class ProtospaceCheckerService
       add_log("ログアウト状態でのコメント投稿欄を確認中...", :progress)
 
       # ログアウト
-      driver.get(base_url)
+      navigate_and_wait(base_url)
       begin
+        wait = Selenium::WebDriver::Wait.new(timeout: 10)
+        wait.until { driver.find_element(:link_text, 'ログアウト').displayed? rescue false }
         logout_link = driver.find_element(:link_text, 'ログアウト')
-        logout_link.click
-        sleep 2
+        click_and_wait_transition(logout_link)
       rescue
         # 既にログアウト状態
       end
 
       # 詳細ページに遷移
-      driver.get(detail_url)
-      sleep 1
+      navigate_and_wait(detail_url)
+
       page_source = driver.page_source
 
       # コメント投稿欄があるか確認（フォーム要素の存在）
@@ -2099,8 +2288,8 @@ class ProtospaceCheckerService
       add_log("ログイン状態でのコメント投稿欄を確認中...", :progress)
 
       login_with_registered_user
-      driver.get(detail_url)
-      sleep 1
+      navigate_and_wait(detail_url)
+
       page_source = driver.page_source
 
       login_has_comment_form = (page_source.include?('comment') || page_source.include?('コメント')) &&
@@ -2136,14 +2325,31 @@ class ProtospaceCheckerService
 
       ['comment_content', 'comment_text', 'comment_comment'].each do |field_id|
         begin
-          driver.execute_script("document.getElementById('#{field_id}').value = '#{@test_comment[:content]}';")
-          driver.find_element(:name, 'commit').click
-          sleep 3
+          # フォーム要素が表示されるまで待機
+          wait = Selenium::WebDriver::Wait.new(timeout: 15)
+          wait.until {
+            element = driver.find_element(:id, field_id) rescue nil
+            element && element.displayed? && element.enabled?
+          }
+
+          # 統一パターン：フォーム入力と確認
+          comment_field = driver.find_element(:id, field_id)
+          comment_field.clear
+          comment_field.send_keys(@test_comment[:content])
+
+          # 値が設定されたことを確認
+          wait.until { driver.find_element(:id, field_id).attribute('value') == @test_comment[:content] }
+
+          # 統一パターン：ボタンクリックと遷移待機
+          submit_button = driver.find_element(:name, 'commit')
+          click_and_wait_transition(submit_button)
+
           comment_submitted = true
           redirect_url_after_comment = driver.current_url
           break
-        rescue
+        rescue Selenium::WebDriver::Error::TimeoutError, Selenium::WebDriver::Error::NoSuchElementError => e
           # 次のIDを試す
+          add_log("! フィールド'#{field_id}'が見つかりませんでした。次を試します。", :progress) if field_id == 'comment_comment'
         end
       end
 
@@ -2154,8 +2360,6 @@ class ProtospaceCheckerService
       # 投稿したコメントが表示されているか確認
       add_log("ログイン状態: 投稿したコメントが表示されているか確認中...", :progress)
 
-      # コメント表示完了を待つ
-      sleep 2
       page_text = driver.find_element(:tag_name, 'body').text
       comment_displayed = page_text.include?(@test_comment[:content])
 
@@ -2190,8 +2394,8 @@ class ProtospaceCheckerService
       add_log("ログイン状態: コメントと投稿者名の表示を確認中...", :progress)
 
       # 詳細ページでコメント内容と投稿者名を確認
-      driver.get(detail_url)
-      sleep 3
+      navigate_and_wait(detail_url)
+
       page_text = driver.find_element(:tag_name, 'body').text
 
       comment_displayed_on_target = page_text.include?(@test_comment[:content])
@@ -2202,8 +2406,7 @@ class ProtospaceCheckerService
 
       # 別のプロトタイプを投稿
       add_log("ログイン状態: 別のプロトタイプを投稿中...", :progress)
-      driver.get("#{base_url}/prototypes/new")
-      sleep 2
+      navigate_and_wait("#{base_url}/prototypes/new")
 
       other_prototype = {
         title: "別のプロトタイプ#{Time.now.to_i}",
@@ -2213,18 +2416,18 @@ class ProtospaceCheckerService
       }
 
       fill_prototype_form(other_prototype)
-      driver.find_element(:name, 'commit').click
-      sleep 3
+      submit_button = driver.find_element(:name, 'commit')
+      click_and_wait_transition(submit_button)
 
       # トップページから別のプロトタイプの詳細ページへ
       add_log("ログイン状態: 別のプロトタイプの詳細ページへ遷移中...", :progress)
-      driver.get(base_url)
-      sleep 2
+      navigate_and_wait(base_url)
 
       begin
+        wait = Selenium::WebDriver::Wait.new(timeout: 10)
+        wait.until { driver.find_element(:link_text, other_prototype[:title]).displayed? rescue false }
         prototype_link = driver.find_element(:link_text, other_prototype[:title])
-        prototype_link.click
-        sleep 2
+        click_and_wait_transition(prototype_link)
         other_detail_url = driver.current_url
       rescue => e
         raise "別のプロトタイプの詳細ページへの遷移に失敗しました: #{e.message}"
@@ -2253,8 +2456,7 @@ class ProtospaceCheckerService
       add_log("ログイン状態: 空のコメントで投稿を試行中...", :progress)
 
       # 元の詳細ページに戻る
-      driver.get(detail_url)
-      sleep 1
+      navigate_and_wait(detail_url)
 
       # コメント投稿前のコメント数を記録
       page_text_before = driver.find_element(:tag_name, 'body').text
@@ -2262,11 +2464,22 @@ class ProtospaceCheckerService
       # 空のコメントを投稿
       ['comment_content', 'comment_text', 'comment_comment'].each do |field_id|
         begin
-          driver.execute_script("document.getElementById('#{field_id}').value = '';")
-          driver.find_element(:name, 'commit').click
-          sleep 2
+          # フォーム要素が表示されるまで待機
+          wait = Selenium::WebDriver::Wait.new(timeout: 15)
+          wait.until {
+            element = driver.find_element(:id, field_id) rescue nil
+            element && element.displayed? && element.enabled?
+          }
+
+          # フォームをクリアして空にする
+          comment_field = driver.find_element(:id, field_id)
+          comment_field.clear
+
+          # 統一パターン：ボタンクリックと遷移待機
+          submit_button = driver.find_element(:name, 'commit')
+          click_and_wait_transition(submit_button)
           break
-        rescue
+        rescue Selenium::WebDriver::Error::TimeoutError, Selenium::WebDriver::Error::NoSuchElementError
           # 次のIDを試す
         end
       end
@@ -2314,10 +2527,10 @@ class ProtospaceCheckerService
       # 1. トップページのプロトタイプ一覧のユーザー名
       add_log("ログアウト状態: トップページのユーザー名リンクを確認中...", :progress)
       driver.get(base_url)
-      sleep 2
+      wait_for_page_load
       begin
         driver.find_element(:partial_link_text, user_name).click
-        sleep 2
+        wait_for_page_load
         if driver.current_url.match?(/\/users\/\d+/)
           # ユーザー詳細ページのURLを保存（9-002などで使用）
           @user_detail_url = driver.current_url
@@ -2331,10 +2544,10 @@ class ProtospaceCheckerService
       # 2. プロトタイプ詳細ページの投稿者名
       add_log("ログアウト状態: プロトタイプ詳細ページの投稿者名リンクを確認中...", :progress)
       driver.get(@posted_prototype[:detail_url])
-      sleep 2
+      wait_for_page_load
       begin
         driver.find_element(:partial_link_text, user_name).click
-        sleep 2
+        wait_for_page_load
         unless driver.current_url.match?(/\/users\/\d+/)
           failed_locations << "ログアウト状態: プロトタイプ詳細ページの投稿者名"
         end
@@ -2345,13 +2558,13 @@ class ProtospaceCheckerService
       # 3. コメント欄のユーザー名
       add_log("ログアウト状態: コメント欄のユーザー名リンクを確認中...", :progress)
       driver.get(@posted_prototype[:detail_url])
-      sleep 3
+      wait_for_page_load
       begin
         # コメント欄にあるユーザー名を探す（複数ある可能性があるので、2つ目以降をコメント欄と判断）
         comment_user_links = driver.find_elements(:partial_link_text, user_name)
         if comment_user_links.size > 1
           comment_user_links.last.click  # 2つ目以降をコメント欄のリンクと判断
-          sleep 2
+          wait_for_page_load
           unless driver.current_url.match?(/\/users\/\d+/)
             failed_locations << "ログアウト状態: コメント欄のユーザー名"
           end
@@ -2369,11 +2582,11 @@ class ProtospaceCheckerService
       # 4. トップページの「こんにちは〇〇さん」のユーザー名
       add_log("ログイン状態: こんにちは〇〇さんのユーザー名リンクを確認中...", :progress)
       driver.get(base_url)
-      sleep 2
+      wait_for_page_load
       begin
         # 「こんにちは」の近くにあるユーザー名リンクを探す
         driver.find_element(:partial_link_text, user_name).click
-        sleep 2
+        wait_for_page_load
         unless driver.current_url.match?(/\/users\/\d+/)
           failed_locations << "ログイン状態: こんにちは〇〇さんのユーザー名"
         end
@@ -2384,7 +2597,7 @@ class ProtospaceCheckerService
       # 5. ログイン状態: トップページのプロトタイプ一覧のユーザー名
       add_log("ログイン状態: トップページのユーザー名リンクを確認中...", :progress)
       driver.get(base_url)
-      sleep 2
+      wait_for_page_load
       begin
         # 複数のユーザー名リンクがある場合、プロトタイプ一覧のものを選択
         user_links = driver.find_elements(:partial_link_text, user_name)
@@ -2393,7 +2606,7 @@ class ProtospaceCheckerService
         else
           user_links.first.click
         end
-        sleep 2
+        wait_for_page_load
         unless driver.current_url.match?(/\/users\/\d+/)
           failed_locations << "ログイン状態: トップページのユーザー名"
         end
@@ -2404,10 +2617,10 @@ class ProtospaceCheckerService
       # 6. ログイン状態: プロトタイプ詳細ページの投稿者名
       add_log("ログイン状態: プロトタイプ詳細ページの投稿者名リンクを確認中...", :progress)
       driver.get(@posted_prototype[:detail_url])
-      sleep 2
+      wait_for_page_load
       begin
         driver.find_element(:partial_link_text, user_name).click
-        sleep 2
+        wait_for_page_load
         unless driver.current_url.match?(/\/users\/\d+/)
           failed_locations << "ログイン状態: プロトタイプ詳細ページの投稿者名"
         end
@@ -2418,13 +2631,13 @@ class ProtospaceCheckerService
       # 7. ログイン状態: コメント欄のユーザー名
       add_log("ログイン状態: コメント欄のユーザー名リンクを確認中...", :progress)
       driver.get(@posted_prototype[:detail_url])
-      sleep 3
+      wait_for_page_load
       begin
         # コメント欄にあるユーザー名を探す
         comment_user_links = driver.find_elements(:partial_link_text, user_name)
         if comment_user_links.size > 1
           comment_user_links.last.click  # 2つ目以降をコメント欄のリンクと判断
-          sleep 2
+          wait_for_page_load
           unless driver.current_url.match?(/\/users\/\d+/)
             failed_locations << "ログイン状態: コメント欄のユーザー名"
           end
@@ -2454,16 +2667,31 @@ class ProtospaceCheckerService
       logout_if_needed
 
       add_log("ログアウト状態: ユーザー詳細ページへ遷移中...", :progress)
-      driver.get(base_url)
-      sleep 2
+      navigate_and_wait(base_url)
+
+      # ユーザー名リンクが表示されるまで待機
+      wait = Selenium::WebDriver::Wait.new(timeout: 15)
+
       begin
-        driver.find_element(:partial_link_text, user_name).click
-        sleep 2
+        wait.until { driver.find_element(:partial_link_text, user_name).displayed? rescue false }
+        user_link = driver.find_element(:partial_link_text, user_name)
+        click_and_wait_transition(user_link)
+
+        # ユーザー詳細ページの内容が完全に表示されるまで待機
+        wait = Selenium::WebDriver::Wait.new(timeout: 15)
+        wait.until {
+          body = driver.find_element(:tag_name, 'body')
+          text = body.text
+          # ユーザー名と基本情報が含まれていることを確認
+          text.include?(user_name) && text.length > 100
+        }
       rescue => e
         raise "ユーザー詳細ページへの遷移に失敗しました: #{e.message}"
       end
 
       add_log("ログアウト状態: ユーザー詳細情報を確認中...", :progress)
+      # page_sourceを取得する前に少し待機
+      sleep 1
       page_text = driver.page_source
 
       # 各項目をチェック
@@ -2493,16 +2721,31 @@ class ProtospaceCheckerService
       login_with_registered_user
 
       add_log("ログイン状態: ユーザー詳細ページへ遷移中...", :progress)
-      driver.get(base_url)
-      sleep 2
+      navigate_and_wait(base_url)
+
+      # ユーザー名リンクが表示されるまで待機
+      wait = Selenium::WebDriver::Wait.new(timeout: 15)
+
       begin
-        driver.find_element(:partial_link_text, user_name).click
-        sleep 2
+        wait.until { driver.find_element(:partial_link_text, user_name).displayed? rescue false }
+        user_link = driver.find_element(:partial_link_text, user_name)
+        click_and_wait_transition(user_link)
+
+        # ユーザー詳細ページの内容が完全に表示されるまで待機
+        wait = Selenium::WebDriver::Wait.new(timeout: 15)
+        wait.until {
+          body = driver.find_element(:tag_name, 'body')
+          text = body.text
+          # ユーザー名と基本情報が含まれていることを確認
+          text.include?(user_name) && text.length > 100
+        }
       rescue => e
         raise "ユーザー詳細ページへの遷移に失敗しました: #{e.message}"
       end
 
       add_log("ログイン状態: ユーザー詳細情報を確認中...", :progress)
+      # page_sourceを取得する前に少し待機
+      sleep 1
       page_text = driver.page_source
 
       # 各項目をチェック
@@ -2560,17 +2803,22 @@ class ProtospaceCheckerService
       # 1. 新規投稿ページへのアクセス
       add_log("ログアウト状態: 新規投稿ページへのアクセスを確認中...", :progress)
       driver.get("#{base_url}/prototypes/new")
-      sleep 2
+      wait_for_page_load
       unless driver.current_url.include?('/users/sign_in')
         failed_pages << "新規投稿ページ"
       end
 
       # 2. 編集ページへのアクセス
       add_log("ログアウト状態: 編集ページへのアクセスを確認中...", :progress)
-      driver.get(@posted_prototype[:edit_url])
-      sleep 2
-      unless driver.current_url.include?('/users/sign_in')
-        failed_pages << "編集ページ"
+      if @posted_prototype && @posted_prototype[:edit_url]
+        driver.get(@posted_prototype[:edit_url])
+        wait_for_page_load
+        unless driver.current_url.include?('/users/sign_in')
+          failed_pages << "編集ページ"
+        end
+      else
+        add_log("! 警告: 投稿済みプロトタイプの編集URLが設定されていません。前のテストが失敗している可能性があります。", :error)
+        failed_pages << "編集ページ（URLが設定されていません）"
       end
 
       # 9-001の結果判定
@@ -2590,7 +2838,7 @@ class ProtospaceCheckerService
       # 1. トップページ
       add_log("ログアウト状態: トップページへのアクセスを確認中...", :progress)
       driver.get(base_url)
-      sleep 2
+      wait_for_page_load
       current_url = driver.current_url
       if !(current_url == base_url || current_url == "#{base_url}/")
         failed_accessible_pages << "トップページ（リダイレクトされました: #{current_url}）"
@@ -2598,24 +2846,34 @@ class ProtospaceCheckerService
 
       # 2. プロトタイプ詳細ページ
       add_log("ログアウト状態: プロトタイプ詳細ページへのアクセスを確認中...", :progress)
-      driver.get(@posted_prototype[:detail_url])
-      sleep 2
-      unless driver.current_url == @posted_prototype[:detail_url]
-        failed_accessible_pages << "プロトタイプ詳細ページ（リダイレクトされました: #{driver.current_url}）"
+      if @posted_prototype && @posted_prototype[:detail_url]
+        driver.get(@posted_prototype[:detail_url])
+        wait_for_page_load
+        unless driver.current_url == @posted_prototype[:detail_url]
+          failed_accessible_pages << "プロトタイプ詳細ページ（リダイレクトされました: #{driver.current_url}）"
+        end
+      else
+        add_log("! 警告: 投稿済みプロトタイプの詳細URLが設定されていません。", :error)
+        failed_accessible_pages << "プロトタイプ詳細ページ（URLが設定されていません）"
       end
 
       # 3. ユーザー詳細ページ
       add_log("ログアウト状態: ユーザー詳細ページへのアクセスを確認中...", :progress)
-      driver.get(@user_detail_url)
-      sleep 2
-      unless driver.current_url == @user_detail_url
-        failed_accessible_pages << "ユーザー詳細ページ（リダイレクトされました: #{driver.current_url}）"
+      if @user_detail_url
+        driver.get(@user_detail_url)
+        wait_for_page_load
+        unless driver.current_url == @user_detail_url
+          failed_accessible_pages << "ユーザー詳細ページ（リダイレクトされました: #{driver.current_url}）"
+        end
+      else
+        add_log("! 警告: ユーザー詳細URLが設定されていません。", :error)
+        failed_accessible_pages << "ユーザー詳細ページ（URLが設定されていません）"
       end
 
       # 4. ユーザー新規登録ページ
       add_log("ログアウト状態: ユーザー新規登録ページへのアクセスを確認中...", :progress)
       driver.get("#{base_url}/users/sign_up")
-      sleep 2
+      wait_for_page_load
       unless driver.current_url.include?('/users/sign_up')
         failed_accessible_pages << "ユーザー新規登録ページ（リダイレクトされました: #{driver.current_url}）"
       end
@@ -2623,7 +2881,7 @@ class ProtospaceCheckerService
       # 5. ログインページ
       add_log("ログアウト状態: ログインページへのアクセスを確認中...", :progress)
       driver.get("#{base_url}/users/sign_in")
-      sleep 2
+      wait_for_page_load
       unless driver.current_url.include?('/users/sign_in')
         failed_accessible_pages << "ログインページ（リダイレクトされました: #{driver.current_url}）"
       end
@@ -2649,20 +2907,29 @@ class ProtospaceCheckerService
 
       second_user = @registered_users[1]
       driver.get("#{base_url}/users/sign_in")
-      sleep 2
+      wait_for_page_load(timeout: 15)
+
+      # フォーム要素がレンダリングされるまで待機
+      wait = Selenium::WebDriver::Wait.new(timeout: 10)
+      wait.until { driver.find_element(:id, 'user_email') rescue false }
 
       set_element_value_with_retry('user_email', second_user[:email])
       set_element_value_with_retry('user_password', second_user[:password])
       driver.find_element(:name, 'commit').click
-      sleep 2
+      wait_for_page_load
 
       # 1人目のユーザーの編集ページにアクセス
       add_log("ログイン状態（2人目のユーザー）: 他のユーザーの編集ページへのアクセスを確認中...", :progress)
-      driver.get(@posted_prototype[:edit_url])
-      sleep 2
+      if @posted_prototype && @posted_prototype[:edit_url]
+        driver.get(@posted_prototype[:edit_url])
+        wait_for_page_load
 
-      current_url = driver.current_url
-      is_top_page = (current_url == base_url || current_url == "#{base_url}/")
+        current_url = driver.current_url
+        is_top_page = (current_url == base_url || current_url == "#{base_url}/")
+      else
+        add_log("! 警告: 投稿済みプロトタイプの編集URLが設定されていません。", :error)
+        is_top_page = false  # nilチェック失敗なのでfalse
+      end
 
       # チェック番号6の結果判定
       if is_top_page
@@ -2685,23 +2952,28 @@ class ProtospaceCheckerService
   end
 
   def fill_prototype_form(data)
-    # 要素が読み込まれるまで待機
-    begin
-      driver.find_element(:id, 'prototype_title')
-    rescue
-      sleep 1
-      driver.find_element(:id, 'prototype_title')
-    end
+    # すべてのフォーム要素が準備完了まで待機（統一パターン）
+    wait_for_form_ready('prototype_title', 'prototype_catch_copy', 'prototype_concept')
 
-    driver.execute_script("document.getElementById('prototype_title').value = '#{data[:title]}';") if data[:title]
-    driver.execute_script("document.getElementById('prototype_catch_copy').value = '#{data[:catch_copy]}';") if data[:catch_copy]
-    driver.execute_script("document.getElementById('prototype_concept').value = '#{data[:concept]}';") if data[:concept]
+    # 統一的なメソッドで値を設定して確認
+    fill_and_verify('prototype_title', data[:title]) if data[:title]
+    fill_and_verify('prototype_catch_copy', data[:catch_copy]) if data[:catch_copy]
+    fill_and_verify('prototype_concept', data[:concept]) if data[:concept]
 
     # 画像アップロード
     if data[:image]
       begin
+        wait = Selenium::WebDriver::Wait.new(timeout: 15)
+        wait.until { driver.find_element(:id, 'prototype_image').displayed? && driver.find_element(:id, 'prototype_image').enabled? }
+
         image_input = driver.find_element(:id, 'prototype_image')
         image_input.send_keys(data[:image])
+
+        # ファイル名が設定されたことを確認
+        wait.until do
+          value = image_input.attribute('value')
+          value && !value.empty?
+        end
       rescue => e
         Rails.logger.warn "画像アップロードエラー: #{e.message}"
       end
@@ -2720,37 +2992,150 @@ class ProtospaceCheckerService
       raise "ユーザー情報が不正です: #{test_user.inspect}"
     end
 
-    driver.get("#{base_url}/users/sign_in")
-    sleep 2
+    # 統一パターン：ページ遷移と待機
+    navigate_and_wait("#{base_url}/users/sign_in")
 
-    # リトライ付きで要素に値を設定
-    set_element_value_with_retry('user_email', test_user[:email])
-    set_element_value_with_retry('user_password', test_user[:password])
-    driver.find_element(:name, 'commit').click
-    sleep 2
+    # 統一パターン：フォーム準備完了を待機
+    wait_for_form_ready('user_email', 'user_password')
+
+    # 統一パターン：フォーム入力と確認
+    fill_and_verify('user_email', test_user[:email])
+    fill_and_verify('user_password', test_user[:password])
+
+    # 統一パターン：ボタンクリックと遷移待機
+    submit_button = driver.find_element(:name, 'commit')
+    click_and_wait_transition(submit_button)
   end
 
   def logout_if_needed
     driver.get(base_url)
-    sleep 1
+    wait_for_page_load
     begin
+      wait_for_element_visible(:link_text, 'ログアウト', timeout: 5)
       logout_link = driver.find_element(:link_text, 'ログアウト')
+      old_url = driver.current_url
       logout_link.click
-      sleep 2
-    rescue
+      wait_for_url_change(old_url)
+    rescue Selenium::WebDriver::Error::TimeoutError, Selenium::WebDriver::Error::NoSuchElementError
       # 既にログアウト状態
     end
   end
+
+  # === 汎用的な待機メソッド ===
+
+  # ページ読み込み完了を待機
+  def wait_for_page_load(timeout: 30)
+    wait = Selenium::WebDriver::Wait.new(timeout: timeout)
+    wait.until { driver.execute_script("return document.readyState") == "complete" }
+  end
+
+  # === 統一的な待機処理メソッド ===
+
+  # ページ遷移と完全な待機（統一パターン）
+  def navigate_and_wait(url, timeout: 15)
+    driver.get(url)
+    wait_for_page_load(timeout: timeout)
+    # ページ読み込み後、JavaScriptの実行完了を待つ
+    wait = Selenium::WebDriver::Wait.new(timeout: 5)
+    wait.until { driver.execute_script("return document.readyState") == "complete" }
+  end
+
+  # ボタンクリック後の遷移待機（統一パターン）
+  def click_and_wait_transition(element, timeout: 15)
+    old_url = driver.current_url
+    element.click
+
+    # まずURL変更を待機（実際に遷移が始まるまで）
+    url_changed = false
+    begin
+      wait = Selenium::WebDriver::Wait.new(timeout: 10)
+      wait.until { driver.current_url != old_url }
+      url_changed = true
+    rescue Selenium::WebDriver::Error::TimeoutError
+      # URLが変わらない場合（バリデーションエラーで同じページに留まる）
+      url_changed = false
+    end
+
+    # ページ読み込み完了を待機
+    wait_for_page_load(timeout: timeout)
+  end
+
+  # フォーム要素が完全に準備できるまで待機（統一パターン）
+  def wait_for_form_ready(*element_ids, timeout: 15)
+    wait = Selenium::WebDriver::Wait.new(timeout: timeout)
+    wait.until do
+      element_ids.all? do |id|
+        begin
+          element = driver.find_element(:id, id)
+          element.displayed? && element.enabled?
+        rescue
+          false
+        end
+      end
+    end
+  end
+
+  # 要素に値を設定して確認（統一パターン）
+  def fill_and_verify(element_id, value, timeout: 10)
+    wait = Selenium::WebDriver::Wait.new(timeout: timeout)
+
+    # 要素が準備完了まで待機
+    wait.until { driver.find_element(:id, element_id).displayed? && driver.find_element(:id, element_id).enabled? }
+
+    # 値を設定
+    element = driver.find_element(:id, element_id)
+    element.clear
+    element.send_keys(value)
+
+    # 値が設定されたことを確認
+    wait.until { driver.find_element(:id, element_id).attribute('value') == value }
+  end
+
+  # 要素が表示されるまで待機
+  def wait_for_element_visible(locator_type, locator_value, timeout: 10)
+    wait = Selenium::WebDriver::Wait.new(timeout: timeout)
+    wait.until { driver.find_element(locator_type, locator_value).displayed? }
+  end
+
+  # 要素がクリック可能になるまで待機
+  def wait_for_element_clickable(locator_type, locator_value, timeout: 10)
+    wait = Selenium::WebDriver::Wait.new(timeout: timeout)
+    wait.until do
+      element = driver.find_element(locator_type, locator_value)
+      element.displayed? && element.enabled?
+    end
+  end
+
+  # URL変更を待機
+  def wait_for_url_change(old_url, timeout: 10)
+    wait = Selenium::WebDriver::Wait.new(timeout: timeout)
+    wait.until { driver.current_url != old_url }
+  end
+
+  # 要素が消えるまで待機
+  def wait_for_element_invisible(locator_type, locator_value, timeout: 10)
+    wait = Selenium::WebDriver::Wait.new(timeout: timeout)
+    wait.until { !driver.find_elements(locator_type, locator_value).any? }
+  end
+
+  # === 既存のヘルパーメソッド ===
 
   # 要素が見つかるまで待機してから値を設定（リトライ付き）
   def set_element_value_with_retry(element_id, value, max_retries: 3)
     retries = 0
     begin
-      driver.execute_script("document.getElementById('#{element_id}').value = '#{value}';")
+      # 要素が利用可能になるまで待機
+      wait = Selenium::WebDriver::Wait.new(timeout: 10)
+      wait.until { driver.find_element(:id, element_id).displayed? }
+
+      # Seleniumの標準メソッドで値を設定（イベント発火を保証）
+      element = driver.find_element(:id, element_id)
+      element.clear
+      element.send_keys(value)
     rescue => e
       if retries < max_retries
         retries += 1
-        sleep 1
+        sleep 0.5  # リトライ前に少し待つ
         retry
       else
         raise e
@@ -2759,19 +3144,9 @@ class ProtospaceCheckerService
   end
 
   # 要素が見つかるまで待機（リトライ付き）
-  def wait_for_element(selector_type, selector_value, max_retries: 5)
-    retries = 0
-    begin
-      driver.find_element(selector_type, selector_value)
-    rescue Selenium::WebDriver::Error::NoSuchElementError => e
-      if retries < max_retries
-        retries += 1
-        sleep 1
-        retry
-      else
-        raise e
-      end
-    end
+  def wait_for_element(selector_type, selector_value, timeout: 10)
+    wait = Selenium::WebDriver::Wait.new(timeout: timeout)
+    wait.until { driver.find_element(selector_type, selector_value) }
   end
 
   def ensure_test_image
@@ -2822,7 +3197,7 @@ class ProtospaceCheckerService
 
       # ウィンドウサイズをページ全体に合わせて調整
       driver.manage.window.resize_to(viewport_width + 20, total_height + 100)
-      sleep 0.5
+      wait_for_page_load(timeout: 2)
 
       # スクリーンショットを撮影
       driver.save_screenshot(filepath)
@@ -2924,21 +3299,21 @@ class ProtospaceCheckerService
       # 1. 新規登録ページ
       add_log("新規登録ページのスクリーンショットを撮影中...", :progress)
       driver.get("#{base_url}/users/sign_up")
-      sleep 2
+      wait_for_page_load
       capture_screenshot("signup_page", "Signup Page")
       remove_last_progress_log
 
       # 2. ログインページ
       add_log("ログインページのスクリーンショットを撮影中...", :progress)
       driver.get("#{base_url}/users/sign_in")
-      sleep 2
+      wait_for_page_load
       capture_screenshot("login_page", "Login Page")
       remove_last_progress_log
 
       # 3. トップページ（ログアウト状態）
       add_log("トップページ（ログアウト状態）のスクリーンショットを撮影中...", :progress)
       driver.get(base_url)
-      sleep 2
+      wait_for_page_load
       capture_screenshot("top_page_logout", "Top Page (Logout)")
       remove_last_progress_log
 
@@ -2947,7 +3322,7 @@ class ProtospaceCheckerService
         login_with_registered_user
         add_log("トップページ（ログイン状態）のスクリーンショットを撮影中...", :progress)
         driver.get(base_url)
-        sleep 2
+        wait_for_page_load
         capture_screenshot("top_page_login", "Top Page (Login)")
         remove_last_progress_log
       end
@@ -2964,7 +3339,7 @@ class ProtospaceCheckerService
       # 新規投稿ページ
       add_log("新規投稿ページのスクリーンショットを撮影中...", :progress)
       driver.get("#{base_url}/prototypes/new")
-      sleep 2
+      wait_for_page_load
       capture_screenshot("prototype_new_page", "Prototype New Page")
       remove_last_progress_log
 
@@ -2984,7 +3359,7 @@ class ProtospaceCheckerService
         add_log("プロトタイプ詳細ページ（未ログイン）のスクリーンショットを撮影中...", :progress)
         logout_if_needed
         driver.get(@posted_prototype[:detail_url])
-        sleep 2
+        wait_for_page_load
         capture_screenshot("prototype_detail_page_logout", "Prototype Detail Page (Logged Out)")
         remove_last_progress_log
 
@@ -2992,7 +3367,7 @@ class ProtospaceCheckerService
         add_log("プロトタイプ詳細ページ（投稿者）のスクリーンショットを撮影中...", :progress)
         login_with_registered_user
         driver.get(@posted_prototype[:detail_url])
-        sleep 2
+        wait_for_page_load
         capture_screenshot("prototype_detail_page_owner", "Prototype Detail Page (Owner)")
         remove_last_progress_log
 
@@ -3003,14 +3378,19 @@ class ProtospaceCheckerService
 
           second_user = @registered_users[1]
           driver.get("#{base_url}/users/sign_in")
-          sleep 2
+          wait_for_page_load(timeout: 15)
+
+          # フォーム要素がレンダリングされるまで待機
+          wait = Selenium::WebDriver::Wait.new(timeout: 10)
+          wait.until { driver.find_element(:id, 'user_email') rescue false }
+
           set_element_value_with_retry('user_email', second_user[:email])
           set_element_value_with_retry('user_password', second_user[:password])
           driver.find_element(:name, 'commit').click
-          sleep 2
+          wait_for_page_load
 
           driver.get(@posted_prototype[:detail_url])
-          sleep 2
+          wait_for_page_load
           capture_screenshot("prototype_detail_page_other_user", "Prototype Detail Page (Other User)")
           remove_last_progress_log
         end
@@ -3029,7 +3409,7 @@ class ProtospaceCheckerService
       if @posted_prototype && @posted_prototype[:edit_url]
         add_log("プロトタイプ編集ページのスクリーンショットを撮影中...", :progress)
         driver.get(@posted_prototype[:edit_url])
-        sleep 2
+        wait_for_page_load
         capture_screenshot("prototype_edit_page", "Prototype Edit Page")
         remove_last_progress_log
       else
@@ -3047,7 +3427,7 @@ class ProtospaceCheckerService
       if @user_detail_url
         add_log("ユーザー詳細ページのスクリーンショットを撮影中...", :progress)
         driver.get(@user_detail_url)
-        sleep 2
+        wait_for_page_load
         capture_screenshot("user_detail_page", "User Detail Page")
         remove_last_progress_log
       else

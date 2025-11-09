@@ -1,0 +1,10 @@
+{
+  "permissions": {
+    "allow": [
+      "Read(//Users/kento.sobayashi/レビュー業務/proto_behavior/app/services/**)",
+      "Read(//Users/kento.sobayashi/レビュー業務/proto_behavior/**)"
+    ],
+    "deny": [],
+    "ask": []
+  }
+}
