@@ -911,6 +911,7 @@ class ProtospaceCheckerService
       # パート1: ログアウト状態で /prototypes/new にアクセスを試みる
       add_log("ログアウト状態: 新規投稿ページへのアクセスを試行中...", :progress)
       driver.get("#{base_url}/prototypes/new")
+      wait_for_page_load(timeout: 15)
 
       # 新規投稿ページに遷移できていないことを確認（ログインページなどにリダイレクトされる）
       current_url_1 = driver.current_url
@@ -1025,6 +1026,10 @@ class ProtospaceCheckerService
   def check_prototype_required_field(check_number, description, base_data, field, invalid_value)
     begin
       add_log("　 #{check_number}: #{description}", :check_start)
+
+      # ログイン状態を確認・ログインする
+      ensure_logged_in
+
       add_log("ログイン状態: #{field}を空にして投稿を試行中...", :progress)
 
       test_data = base_data.dup
@@ -1060,6 +1065,10 @@ class ProtospaceCheckerService
     begin
       description = "画像は1枚必須であること(ActiveStorageを使用)"
       add_log("　 #{check_number}: #{description}", :check_start)
+
+      # ログイン状態を確認・ログインする
+      ensure_logged_in
+
       add_log("ログイン状態: 画像なしで投稿を試行中...", :progress)
 
       test_data = base_data.dup
@@ -1098,8 +1107,11 @@ class ProtospaceCheckerService
       add_log("ログイン状態: すべて空欄で投稿を試行中...", :progress)
 
       driver.get("#{base_url}/prototypes/new")
+      wait_for_page_load(timeout: 15)
 
       # すべて空のまま投稿
+      wait = Selenium::WebDriver::Wait.new(timeout: 15)
+      wait.until { driver.find_element(:name, 'commit').displayed? rescue false }
       driver.find_element(:name, 'commit').click
       wait_for_page_load
 
@@ -1210,13 +1222,16 @@ class ProtospaceCheckerService
       # パート1: ログアウト状態で一覧閲覧
       add_log("ログアウト状態: 一覧表示を確認中...", :progress)
       driver.get(base_url)
+      wait_for_page_load(timeout: 15)
 
       # ログアウトリンクがあればログアウト
       begin
+        wait = Selenium::WebDriver::Wait.new(timeout: 10)
+        wait.until { driver.find_element(:link_text, 'ログアウト').displayed? rescue false }
         logout_link = driver.find_element(:link_text, 'ログアウト')
         logout_link.click
-        wait_for_page_load
-      rescue
+        wait_for_page_load(timeout: 15)
+      rescue Selenium::WebDriver::Error::NoSuchElementError, Selenium::WebDriver::Error::TimeoutError
         # 既にログアウト状態
       end
 
@@ -1338,24 +1353,44 @@ class ProtospaceCheckerService
 
       # ログアウト
       driver.get(base_url)
+      wait_for_page_load(timeout: 15)
       begin
+        # ログアウトリンクが表示されるまで待機
+        wait = Selenium::WebDriver::Wait.new(timeout: 10)
+        wait.until { driver.find_element(:link_text, 'ログアウト').displayed? rescue false }
         logout_link = driver.find_element(:link_text, 'ログアウト')
         logout_link.click
-      rescue
+        wait_for_page_load(timeout: 15)
+      rescue Selenium::WebDriver::Error::NoSuchElementError, Selenium::WebDriver::Error::TimeoutError
         # 既にログアウト状態
       end
 
       driver.get(base_url)
+      wait_for_page_load(timeout: 15)
 
       logout_can_navigate = false
       begin
-        prototype_link = driver.find_element(:link_text, @posted_prototype[:title])
-        prototype_link.click
-        wait_for_page_load
+        # 要素が表示されるまで待機（完全一致、空白正規化あり）
+        wait = Selenium::WebDriver::Wait.new(timeout: 15)
+        wait.until do
+          links = driver.find_elements(:tag_name, 'a')
+          links.any? { |link| link.text.strip == @posted_prototype[:title].strip && link.displayed? rescue false }
+        end
 
-        current_url = driver.current_url
-        logout_can_navigate = current_url.match?(/\/prototypes\/\d+/)
-      rescue Selenium::WebDriver::Error::NoSuchElementError
+        # タイトルと完全一致するリンクを取得
+        links = driver.find_elements(:tag_name, 'a')
+        prototype_link = links.find { |link| link.text.strip == @posted_prototype[:title].strip }
+
+        if prototype_link
+          prototype_link.click
+          wait_for_page_load(timeout: 15)
+
+          current_url = driver.current_url
+          logout_can_navigate = current_url.match?(/\/prototypes\/\d+/)
+        else
+          logout_can_navigate = false
+        end
+      rescue Selenium::WebDriver::Error::NoSuchElementError, Selenium::WebDriver::Error::TimeoutError
         logout_can_navigate = false
       end
 
@@ -1364,16 +1399,31 @@ class ProtospaceCheckerService
 
       login_with_registered_user
       driver.get(base_url)
+      wait_for_page_load(timeout: 15)
 
       login_can_navigate = false
       begin
-        prototype_link = driver.find_element(:link_text, @posted_prototype[:title])
-        prototype_link.click
-        wait_for_page_load
+        # 要素が表示されるまで待機（完全一致、空白正規化あり）
+        wait = Selenium::WebDriver::Wait.new(timeout: 15)
+        wait.until do
+          links = driver.find_elements(:tag_name, 'a')
+          links.any? { |link| link.text.strip == @posted_prototype[:title].strip && link.displayed? rescue false }
+        end
 
-        current_url = driver.current_url
-        login_can_navigate = current_url.match?(/\/prototypes\/\d+/)
-      rescue Selenium::WebDriver::Error::NoSuchElementError
+        # タイトルと完全一致するリンクを取得
+        links = driver.find_elements(:tag_name, 'a')
+        prototype_link = links.find { |link| link.text.strip == @posted_prototype[:title].strip }
+
+        if prototype_link
+          prototype_link.click
+          wait_for_page_load(timeout: 15)
+
+          current_url = driver.current_url
+          login_can_navigate = current_url.match?(/\/prototypes\/\d+/)
+        else
+          login_can_navigate = false
+        end
+      rescue Selenium::WebDriver::Error::NoSuchElementError, Selenium::WebDriver::Error::TimeoutError
         login_can_navigate = false
       end
 
@@ -1410,12 +1460,23 @@ class ProtospaceCheckerService
         navigate_and_wait(base_url)
 
         begin
-          # プロトタイプリンクが表示されるまで待機
+          # プロトタイプリンクが表示されるまで待機（完全一致、空白正規化あり）
           wait = Selenium::WebDriver::Wait.new(timeout: 15)
-          wait.until { driver.find_element(:link_text, @posted_prototype[:title]).displayed? rescue false }
-          prototype_link = driver.find_element(:link_text, @posted_prototype[:title])
-          click_and_wait_transition(prototype_link)
-          detail_url = driver.current_url
+          wait.until do
+            links = driver.find_elements(:tag_name, 'a')
+            links.any? { |link| link.text.strip == @posted_prototype[:title].strip && link.displayed? rescue false }
+          end
+
+          # タイトルと完全一致するリンクを取得
+          links = driver.find_elements(:tag_name, 'a')
+          prototype_link = links.find { |link| link.text.strip == @posted_prototype[:title].strip }
+
+          if prototype_link
+            click_and_wait_transition(prototype_link)
+            detail_url = driver.current_url
+          else
+            raise "プロトタイプのリンクが見つかりません"
+          end
         rescue => e
           raise "詳細ページへの遷移に失敗しました: #{e.message}"
         end
@@ -1665,11 +1726,14 @@ class ProtospaceCheckerService
       # 投稿者で再ログイン
       # 確実にログアウト
       driver.get(base_url)
+      wait_for_page_load(timeout: 15)
       begin
+        wait = Selenium::WebDriver::Wait.new(timeout: 10)
+        wait.until { driver.find_element(:link_text, 'ログアウト').displayed? rescue false }
         logout_link = driver.find_element(:link_text, 'ログアウト')
         logout_link.click
-        wait_for_page_load
-      rescue
+        wait_for_page_load(timeout: 15)
+      rescue Selenium::WebDriver::Error::NoSuchElementError, Selenium::WebDriver::Error::TimeoutError
         # 既にログアウト状態
       end
 
@@ -2529,16 +2593,30 @@ class ProtospaceCheckerService
       driver.get(base_url)
       wait_for_page_load
       begin
-        driver.find_element(:partial_link_text, user_name).click
-        wait_for_page_load
-        if driver.current_url.match?(/\/users\/\d+/)
-          # ユーザー詳細ページのURLを保存（9-002などで使用）
-          @user_detail_url = driver.current_url
+        # ユーザー名リンクが表示されるまで待機
+        wait = Selenium::WebDriver::Wait.new(timeout: 15)
+        wait.until do
+          links = driver.find_elements(:tag_name, 'a')
+          links.any? { |link| link.text.strip == user_name.strip && link.displayed? rescue false }
+        end
+
+        links = driver.find_elements(:tag_name, 'a')
+        user_link = links.find { |link| link.text.strip == user_name.strip }
+
+        if user_link
+          user_link.click
+          wait_for_page_load
+          if driver.current_url.match?(/\/users\/\d+/)
+            # ユーザー詳細ページのURLを保存（9-002などで使用）
+            @user_detail_url = driver.current_url
+          else
+            failed_locations << "ログアウト状態: トップページのユーザー名"
+          end
         else
-          failed_locations << "ログアウト状態: トップページのユーザー名"
+          failed_locations << "ログアウト状態: トップページのユーザー名（リンクが見つかりません）"
         end
       rescue => e
-        failed_locations << "ログアウト状態: トップページのユーザー名（リンクが見つかりません）"
+        failed_locations << "ログアウト状態: トップページのユーザー名（エラー: #{e.message}）"
       end
 
       # 2. プロトタイプ詳細ページの投稿者名
@@ -2673,18 +2751,29 @@ class ProtospaceCheckerService
       wait = Selenium::WebDriver::Wait.new(timeout: 15)
 
       begin
-        wait.until { driver.find_element(:partial_link_text, user_name).displayed? rescue false }
-        user_link = driver.find_element(:partial_link_text, user_name)
-        click_and_wait_transition(user_link)
+        # すべてのリンクからユーザー名を含むリンクを探す
+        wait.until do
+          links = driver.find_elements(:tag_name, 'a')
+          links.any? { |link| link.text.strip == user_name.strip && link.displayed? rescue false }
+        end
 
-        # ユーザー詳細ページの内容が完全に表示されるまで待機
-        wait = Selenium::WebDriver::Wait.new(timeout: 15)
-        wait.until {
-          body = driver.find_element(:tag_name, 'body')
-          text = body.text
-          # ユーザー名と基本情報が含まれていることを確認
-          text.include?(user_name) && text.length > 100
-        }
+        links = driver.find_elements(:tag_name, 'a')
+        user_link = links.find { |link| link.text.strip == user_name.strip }
+
+        if user_link
+          click_and_wait_transition(user_link)
+
+          # ユーザー詳細ページの内容が完全に表示されるまで待機
+          wait = Selenium::WebDriver::Wait.new(timeout: 15)
+          wait.until {
+            body = driver.find_element(:tag_name, 'body')
+            text = body.text
+            # ユーザー名と基本情報が含まれていることを確認
+            text.include?(user_name) && text.length > 100
+          }
+        else
+          raise "ユーザー名のリンクが見つかりません"
+        end
       rescue => e
         raise "ユーザー詳細ページへの遷移に失敗しました: #{e.message}"
       end
@@ -2727,9 +2816,20 @@ class ProtospaceCheckerService
       wait = Selenium::WebDriver::Wait.new(timeout: 15)
 
       begin
-        wait.until { driver.find_element(:partial_link_text, user_name).displayed? rescue false }
-        user_link = driver.find_element(:partial_link_text, user_name)
-        click_and_wait_transition(user_link)
+        # すべてのリンクからユーザー名を含むリンクを探す
+        wait.until do
+          links = driver.find_elements(:tag_name, 'a')
+          links.any? { |link| link.text.strip == user_name.strip && link.displayed? rescue false }
+        end
+
+        links = driver.find_elements(:tag_name, 'a')
+        user_link = links.find { |link| link.text.strip == user_name.strip }
+
+        if user_link
+          click_and_wait_transition(user_link)
+        else
+          raise "ユーザー名のリンクが見つかりません"
+        end
 
         # ユーザー詳細ページの内容が完全に表示されるまで待機
         wait = Selenium::WebDriver::Wait.new(timeout: 15)
@@ -3003,21 +3103,55 @@ class ProtospaceCheckerService
     fill_and_verify('user_password', test_user[:password])
 
     # 統一パターン：ボタンクリックと遷移待機
-    submit_button = driver.find_element(:name, 'commit')
-    click_and_wait_transition(submit_button)
+    begin
+      wait = Selenium::WebDriver::Wait.new(timeout: 15)
+      wait.until { driver.find_element(:name, 'commit').displayed? rescue false }
+      submit_button = driver.find_element(:name, 'commit')
+      click_and_wait_transition(submit_button)
+    rescue Selenium::WebDriver::Error::TimeoutError => e
+      add_log("エラー: ログインボタンが見つかりません", :error)
+      raise "ログインボタンが見つかりません: #{e.message}"
+    end
   end
 
   def logout_if_needed
     driver.get(base_url)
     wait_for_page_load
     begin
-      wait_for_element_visible(:link_text, 'ログアウト', timeout: 5)
-      logout_link = driver.find_element(:link_text, 'ログアウト')
-      old_url = driver.current_url
-      logout_link.click
-      wait_for_url_change(old_url)
+      # ログアウトリンクを探す（完全一致、空白正規化あり）
+      wait = Selenium::WebDriver::Wait.new(timeout: 10)
+      wait.until do
+        links = driver.find_elements(:tag_name, 'a')
+        links.any? { |link| link.text.strip == 'ログアウト' && link.displayed? rescue false }
+      end
+
+      links = driver.find_elements(:tag_name, 'a')
+      logout_link = links.find { |link| link.text.strip == 'ログアウト' }
+
+      if logout_link
+        old_url = driver.current_url
+        logout_link.click
+        wait_for_url_change(old_url)
+      end
     rescue Selenium::WebDriver::Error::TimeoutError, Selenium::WebDriver::Error::NoSuchElementError
       # 既にログアウト状態
+    end
+  end
+
+  def ensure_logged_in
+    # 現在ログインしているかチェック
+    driver.get(base_url)
+    wait_for_page_load
+    begin
+      wait = Selenium::WebDriver::Wait.new(timeout: 5)
+      wait.until do
+        links = driver.find_elements(:tag_name, 'a')
+        links.any? { |link| link.text.strip == 'ログアウト' && link.displayed? rescue false }
+      end
+      # ログアウトリンクがあればログイン済み
+    rescue Selenium::WebDriver::Error::TimeoutError
+      # ログアウトリンクがない = ログインしていない
+      login_with_registered_user
     end
   end
 
